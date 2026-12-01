@@ -3,6 +3,7 @@ Chat Server - Main Entry Point
 Handles client connections, message routing, room management, and file relay.
 """
 
+import argparse
 import sys
 from pathlib import Path
 
@@ -14,6 +15,7 @@ import socket
 import time
 
 from shared.config import (
+    BIND_HOST,
     BUFFER_SIZE,
     CLIENT_TIMEOUT,
     MAX_CLIENTS,
@@ -38,7 +40,9 @@ logger = logging.getLogger('chat_server')
 
 
 class ChatServer:
-    def __init__(self):
+    def __init__(self, host: str = BIND_HOST, port: int = TCP_PORT):
+        self.host = host
+        self.port = port
         self.server_socket = None
         self.multiplexer = IOMultiplexer()
         self.clients = {}
@@ -53,7 +57,7 @@ class ChatServer:
             self.server_socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         else:
             self.server_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.server_socket.bind((TCP_HOST, TCP_PORT))
+        self.server_socket.bind((self.host, self.port))
         self.server_socket.listen(MAX_CLIENTS)
         self.server_socket.setblocking(False)
 
@@ -64,7 +68,7 @@ class ChatServer:
         )
 
         self.running = True
-        logger.info(f"Server started on {TCP_HOST}:{TCP_PORT}")
+        logger.info(f"Server started on {self.host}:{self.port}")
 
         try:
             while self.running:
@@ -189,7 +193,7 @@ class ChatServer:
                 from_user=client.username,
                 payload={"username": client.username},
             )
-            for other in self.clients.values():
+            for other in list(self.clients.values()):
                 if other.username:
                     self._send(other, left)
 
@@ -291,7 +295,7 @@ class ChatServer:
             from_user=username,
             payload={"username": username},
         )
-        for other in self.clients.values():
+        for other in list(self.clients.values()):
             if other.username and other is not client:
                 self._send(other, joined)
 
@@ -319,7 +323,7 @@ class ChatServer:
             from_user=client.username,
             payload={"text": text},
         )
-        for other in self.clients.values():
+        for other in list(self.clients.values()):
             if other.username and other is not client:
                 self._send(other, msg)
 
@@ -359,12 +363,12 @@ class ChatServer:
 
     def _broadcast_room(self, client: Client, room: str, message: Message):
         if not room:
-            for other in self.clients.values():
+            for other in list(self.clients.values()):
                 if other.username and other is not client:
                     self._send(other, message)
             return
         members = self.rooms.get(room, set())
-        for other in self.clients.values():
+        for other in list(self.clients.values()):
             if other is not client and other.username in members:
                 self._send(other, message)
 
@@ -529,8 +533,11 @@ class ChatServer:
 
 
 def main():
-    server = ChatServer()
-    server.start()
+    parser = argparse.ArgumentParser(description="TCP chat server")
+    parser.add_argument("--host", default=BIND_HOST, help=f"bind address (default {BIND_HOST})")
+    parser.add_argument("--port", type=int, default=TCP_PORT, help=f"port (default {TCP_PORT})")
+    args = parser.parse_args()
+    ChatServer(host=args.host, port=args.port).start()
 
 
 if __name__ == "__main__":

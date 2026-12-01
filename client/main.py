@@ -3,6 +3,7 @@ Chat Client TUI - Main Entry Point
 Textual-based terminal UI for the chat system.
 """
 
+import argparse
 import asyncio
 import base64
 import logging
@@ -115,7 +116,7 @@ class ChatScreen(Screen):
         """Open the socket, start the writer, and send the login frame"""
         try:
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            sock.connect((TCP_HOST, TCP_PORT))
+            sock.connect((self.app.server_host, self.app.server_port))
             sock.setblocking(False)
         except OSError as e:
             self._log(f"[Connection failed: {e}]")
@@ -127,7 +128,7 @@ class ChatScreen(Screen):
         self.decoder = FrameDecoder()
         self._start_writer()
         self._queue(create_login(self.username))
-        self._log(f"[Connected to {TCP_HOST}:{TCP_PORT}]")
+        self._log(f"[Connected to {self.app.server_host}:{self.app.server_port}]")
         return True
 
     def _start_writer(self):
@@ -500,9 +501,11 @@ class ChatClient(App):
     }
     """
 
-    def __init__(self):
+    def __init__(self, host: str = TCP_HOST, port: int = TCP_PORT):
         super().__init__()
         self.username = ""
+        self.server_host = host
+        self.server_port = port
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -513,8 +516,11 @@ class ChatClient(App):
 
 
 def main():
-    app = ChatClient()
-    app.run()
+    parser = argparse.ArgumentParser(description="TCP chat client (Textual TUI)")
+    parser.add_argument("--host", default=TCP_HOST, help=f"server address (default {TCP_HOST})")
+    parser.add_argument("--port", type=int, default=TCP_PORT, help=f"server port (default {TCP_PORT})")
+    args = parser.parse_args()
+    ChatClient(host=args.host, port=args.port).run()
 
 
 if __name__ == "__main__":

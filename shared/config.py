@@ -6,7 +6,8 @@ import os
 from pathlib import Path
 
 # Network Configuration
-TCP_HOST = "127.0.0.1"
+TCP_HOST = "127.0.0.1"  # default connect target for the client
+BIND_HOST = "0.0.0.0"  # server listens on every interface so LAN clients can connect
 TCP_PORT = 8888
 UDP_PORT = 8889
 FILE_PORT = 8890
