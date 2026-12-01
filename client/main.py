@@ -455,7 +455,8 @@ class ChatScreen(Screen):
     def _request_rooms(self):
         self._queue(create_public_msg(self.username, "/rooms"))
 
-    def _update_user_list_cached(self, username: str, add: bool = True):        if add:
+    def _update_user_list_cached(self, username: str, add: bool = True):
+        if add:
             self.users.add(username)
         else:
             self.users.discard(username)
