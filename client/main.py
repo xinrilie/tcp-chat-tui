@@ -1,0 +1,521 @@
+"""
+Chat Client TUI - Main Entry Point
+Textual-based terminal UI for the chat system.
+"""
+
+import asyncio
+import base64
+import logging
+import socket
+import sys
+import time
+import uuid
+from pathlib import Path
+from typing import Optional
+
+from textual import work
+from textual.app import App, ComposeResult
+from textual.containers import Container, Horizontal, Vertical
+from textual.screen import Screen
+from textual.widgets import Footer, Header, Input, RichLog, Static
+
+# Add parent directory to path for imports (same bootstrap as the server)
+sys.path.insert(0, str(Path(__file__).parent.parent))
+
+from shared.config import (
+    BUFFER_SIZE,
+    FILE_CHUNK_SIZE,
+    HEARTBEAT_INTERVAL,
+    MAX_FILE_SIZE,
+    RECONNECT_ATTEMPTS,
+    RECONNECT_DELAY,
+    TCP_HOST,
+    TCP_PORT,
+)
+from shared.protocol import (
+    FrameDecoder,
+    Message,
+    MessageType,
+    create_file_accept,
+    create_file_chunk,
+    create_file_offer,
+    create_heartbeat,
+    create_join_room,
+    create_login,
+    create_public_msg,
+    create_room_msg,
+)
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger('chat_client')
+
+DOWNLOAD_DIR = Path.home() / ".chatapp" / "downloads"
+
+
+class LoginScreen(Screen):
+    """Login screen for entering username"""
+
+    def compose(self) -> ComposeResult:
+        with Container():
+            yield Static("Chat Client", id="title")
+            yield Input(placeholder="Enter username", id="username_input", password=False)
+
+    def on_mount(self) -> None:
+        self.query_one("#username_input").focus()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        username = event.value.strip()
+        if username:
+            self.app.username = username
+            self.app.push_screen(ChatScreen())
+
+
+class ChatScreen(Screen):
+    """Main chat screen"""
+
+    def __init__(self):
+        super().__init__()
+        self.username = ""
+        self.socket: Optional[socket.socket] = None
+        self.connected = False
+        self.logged_in = False
+        self.users = set()
+        self.current_room = "general"
+        self.decoder = FrameDecoder()
+        self.send_queue: asyncio.Queue = asyncio.Queue(maxsize=256)
+        self.writer_task: Optional[asyncio.Task] = None
+        self.last_heartbeat = 0.0
+        self.reconnecting = False
+        self.outgoing = {}
+        self.incoming = {}
+
+    def compose(self) -> ComposeResult:
+        with Container():
+            yield Header()
+            with Horizontal():
+                with Vertical(id="sidebar"):
+                    yield Static("Connected users:", id="user_label")
+                    yield RichLog(id="user_log", wrap=False, highlight=False)
+                with Vertical(id="chat_area"):
+                    yield Static(f"Current room: #{self.current_room}", id="room_label")
+                    yield RichLog(id="chat_log", auto_scroll=True)
+                    yield Input(placeholder="Type message... (Press Enter to send, /help for commands)")
+            yield Footer()
+
+    def on_mount(self) -> None:
+        self.username = self.app.username
+        self.last_heartbeat = time.monotonic()
+        if not self.connect_to_server():
+            self._schedule_reconnect()
+        self.set_interval(0.1, self.check_socket)
+        self.query_one("Input").focus()
+
+    # ------------------------------------------------------------------ connection
+    def connect_to_server(self) -> bool:
+        """Open the socket, start the writer, and send the login frame"""
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.connect((TCP_HOST, TCP_PORT))
+            sock.setblocking(False)
+        except OSError as e:
+            self._log(f"[Connection failed: {e}]")
+            return False
+
+        self.socket = sock
+        self.connected = True
+        self.logged_in = False
+        self.decoder = FrameDecoder()
+        self._start_writer()
+        self._queue(create_login(self.username))
+        self._log(f"[Connected to {TCP_HOST}:{TCP_PORT}]")
+        return True
+
+    def _start_writer(self):
+        if self.writer_task:
+            self.writer_task.cancel()
+        self.send_queue = asyncio.Queue(maxsize=256)
+        self.writer_task = asyncio.create_task(self._writer())
+
+    async def _writer(self):
+        loop = asyncio.get_running_loop()
+        while self.connected and self.socket:
+            data = await self.send_queue.get()
+            try:
+                await loop.sock_sendall(self.socket, data)
+            except (ConnectionResetError, BrokenPipeError, OSError):
+                self._handle_disconnect()
+                return
+
+    def _queue(self, message: Message):
+        """Serialize a control message onto the outbound queue"""
+        if not self.connected:
+            return
+        try:
+            self.send_queue.put_nowait(message.to_bytes())
+        except asyncio.QueueFull:
+            self._log("[Send queue full; message dropped]")
+
+    def _handle_disconnect(self):
+        if not self.connected:
+            return
+        self.connected = False
+        self.logged_in = False
+        if self.writer_task and self.writer_task is not asyncio.current_task():
+            self.writer_task.cancel()
+        self.writer_task = None
+        try:
+            if self.socket:
+                self.socket.close()
+        except Exception:
+            pass
+        self.socket = None
+        self._close_transfers()
+        self._log("[Disconnected from server]")
+        self._schedule_reconnect()
+
+    def _schedule_reconnect(self):
+        if self.reconnecting:
+            return
+        self.reconnecting = True
+        asyncio.create_task(self._reconnect())
+
+    async def _reconnect(self):
+        try:
+            for attempt in range(1, RECONNECT_ATTEMPTS + 1):
+                await asyncio.sleep(RECONNECT_DELAY)
+                self._log(f"[Reconnecting {attempt}/{RECONNECT_ATTEMPTS}...]")
+                if self.connect_to_server():
+                    return
+            self._log("[Reconnect failed]")
+        finally:
+            self.reconnecting = False
+
+    # ------------------------------------------------------------------ inbound
+    @work(exclusive=True)
+    async def check_socket(self):
+        """Poll the socket once per tick; frames are buffered across ticks"""
+        if not (self.socket and self.connected):
+            return
+        try:
+            data = self.socket.recv(BUFFER_SIZE)
+        except BlockingIOError:
+            data = None
+        except (ConnectionResetError, OSError):
+            self._handle_disconnect()
+            return
+
+        if data == b'':
+            self._handle_disconnect()
+            return
+        if data:
+            self._feed_server_data(data)
+        self._maybe_heartbeat()
+
+    def _feed_server_data(self, data: bytes):
+        try:
+            frames = self.decoder.feed(data)
+        except ValueError as e:
+            self._log(f"[Protocol error: {e}]")
+            self._handle_disconnect()
+            return
+
+        for payload in frames:
+            try:
+                message = Message.from_json(payload.decode('utf-8'))
+            except Exception as e:
+                self._log(f"[Parse error: {e}]")
+                continue
+            self.process_server_message(message)
+
+    def _maybe_heartbeat(self):
+        now = time.monotonic()
+        if now - self.last_heartbeat >= HEARTBEAT_INTERVAL:
+            self.last_heartbeat = now
+            self._queue(create_heartbeat())
+
+    def process_server_message(self, message: Message):
+        """Handle one decoded message from the server"""
+        mtype = message.type
+
+        if mtype == MessageType.LOGIN_OK.value:
+            self.logged_in = True
+            self.last_heartbeat = time.monotonic()
+            self._log(f"[Logged in as {self.username}]")
+            if self.current_room:
+                self._queue(create_join_room(self.username, self.current_room))
+        elif mtype == MessageType.INFO.value:
+            msg = message.payload.get("message", "")
+            self._log(f"[Info: {msg}]")
+            if msg.startswith("Online:"):
+                users = [u.strip() for u in msg[7:].split(",") if u.strip()]
+                self.update_users(users)
+        elif mtype == MessageType.USER_JOINED.value:
+            user = message.payload.get("username", "")
+            self._update_user_list_cached(user, add=True)
+            self._log(f"[User joined: {user}]")
+        elif mtype == MessageType.USER_LEFT.value:
+            user = message.payload.get("username", "")
+            self._update_user_list_cached(user, add=False)
+            self._log(f"[User left: {user}]")
+        elif mtype == MessageType.PUBLIC_MSG.value:
+            self._log(f"<{message.from_user}> {message.payload.get('text', '')}")
+        elif mtype == MessageType.ROOM_MSG.value:
+            room = message.room or self.current_room
+            self._log(f"#{room} <{message.from_user}> {message.payload.get('text', '')}")
+        elif mtype == MessageType.ACTION_MSG.value:
+            self._log(f"* {message.from_user} {message.payload.get('action', '')}")
+        elif mtype == MessageType.PRIVATE_MSG.value:
+            self._log(f"[DM from {message.from_user}] {message.payload.get('text', '')}")
+        elif mtype == MessageType.ROOM_JOINED.value:
+            self.current_room = message.room or message.payload.get("room", "")
+            self._update_room_label()
+            self._log(f"[Joined room #{self.current_room}]")
+        elif mtype == MessageType.ROOM_LEFT.value:
+            room = message.room or message.payload.get("room", "")
+            if self.current_room == room:
+                self.current_room = ""
+            self._update_room_label()
+            self._log(f"[Left room #{room}]")
+        elif mtype == MessageType.FILE_OFFER.value:
+            self._on_file_offer(message)
+        elif mtype == MessageType.FILE_ACCEPT.value:
+            self._on_file_accept(message)
+        elif mtype == MessageType.FILE_REJECT.value:
+            self.outgoing.pop(message.payload.get("file_id"), None)
+            self._log(f"[{message.from_user} rejected the file]")
+        elif mtype == MessageType.FILE_CHUNK.value:
+            self._on_file_chunk(message)
+        elif mtype == MessageType.FILE_END.value:
+            self._finish_incoming(message.payload.get("file_id", ""))
+        elif mtype == MessageType.ERROR.value:
+            self._log(f"[Error: {message.payload.get('message', '')}]")
+
+    # ------------------------------------------------------------------ outbound input
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        text = event.value.strip()
+        if not text:
+            return
+
+        if text.startswith('/file '):
+            self._start_file_send(text)
+        elif text.startswith('/'):
+            self._queue(create_public_msg(self.username, text))
+        else:
+            if self.current_room:
+                self._queue(create_room_msg(self.username, self.current_room, text))
+                self._log(f"<{self.username}> {text}")
+            else:
+                self._queue(create_public_msg(self.username, text))
+                self._log(f"<{self.username}> {text}")
+
+        event.input.value = ""
+
+    # ------------------------------------------------------------------ file transfer
+    def _start_file_send(self, text: str):
+        parts = text.split(maxsplit=2)
+        if len(parts) < 3:
+            self._log("[Usage: /file @user <path>]")
+            return
+
+        to_user = parts[1].lstrip('@')
+        path = Path(parts[2]).expanduser()
+        if not path.is_file():
+            self._log(f"[File not found: {path}]")
+            return
+
+        size = path.stat().st_size
+        if size > MAX_FILE_SIZE:
+            self._log("[File exceeds the 50 MB limit]")
+            return
+
+        file_id = uuid.uuid4().hex[:8]
+        self.outgoing[file_id] = {"path": path, "to": to_user, "size": size}
+        self._queue(create_file_offer(self.username, to_user, path.name, size, file_id))
+        self._log(f"[Offering {path.name} ({size} bytes) to {to_user}]")
+
+    def _on_file_accept(self, message: Message):
+        file_id = message.payload.get("file_id", "")
+        transfer = self.outgoing.pop(file_id, None)
+        if not transfer:
+            return
+        asyncio.create_task(self._send_file(transfer, file_id, message.from_user))
+
+    async def _send_file(self, transfer, file_id: str, to_user: str):
+        sent = 0
+        index = 0
+        try:
+            with open(transfer["path"], "rb") as handle:
+                while sent < transfer["size"]:
+                    chunk = handle.read(FILE_CHUNK_SIZE)
+                    if not chunk:
+                        break
+                    sent += len(chunk)
+                    is_last = sent >= transfer["size"]
+                    await self.send_queue.put(
+                        create_file_chunk(
+                            self.username, to_user, file_id, index, chunk, is_last
+                        ).to_bytes()
+                    )
+                    index += 1
+            self._log(f"[Sent {transfer['path'].name} to {to_user}]")
+        except Exception as e:
+            self._log(f"[File send failed: {e}]")
+
+    def _on_file_offer(self, message: Message):
+        payload = message.payload
+        file_id = str(payload.get("file_id", ""))
+        filename = Path(str(payload.get("filename", ""))).name
+        filesize = payload.get("filesize", 0)
+
+        if not file_id or not filename or not isinstance(filesize, int) or filesize > MAX_FILE_SIZE:
+            self._queue(create_file_accept(self.username, message.from_user, file_id, accept=False))
+            self._log("[Rejected invalid file offer]")
+            return
+
+        DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
+        dest = DOWNLOAD_DIR / filename
+        if dest.exists():
+            dest = DOWNLOAD_DIR / f"{dest.stem}-{file_id}{dest.suffix}"
+
+        try:
+            handle = open(dest, "wb")
+        except OSError as e:
+            self._queue(create_file_accept(self.username, message.from_user, file_id, accept=False))
+            self._log(f"[Cannot save file: {e}]")
+            return
+
+        self.incoming[file_id] = {"file": handle, "path": dest, "remaining": filesize}
+        self._queue(create_file_accept(self.username, message.from_user, file_id, accept=True))
+        self._log(f"[Receiving {filename} ({filesize} bytes) from {message.from_user}]")
+
+    def _on_file_chunk(self, message: Message):
+        file_id = message.payload.get("file_id", "")
+        transfer = self.incoming.get(file_id)
+        if not transfer:
+            return
+        try:
+            chunk = base64.b64decode(message.payload.get("data", ""), validate=True)
+        except ValueError:
+            self._finish_incoming(file_id, error="corrupt chunk")
+            return
+
+        transfer["file"].write(chunk)
+        transfer["remaining"] -= len(chunk)
+        if message.payload.get("is_last") or transfer["remaining"] <= 0:
+            self._finish_incoming(file_id)
+
+    def _finish_incoming(self, file_id: str, error: Optional[str] = None):
+        transfer = self.incoming.pop(file_id, None)
+        if not transfer:
+            return
+        try:
+            transfer["file"].close()
+        except Exception:
+            pass
+        if error:
+            self._log(f"[File receive failed: {error}]")
+            try:
+                transfer["path"].unlink()
+            except OSError:
+                pass
+        else:
+            self._log(f"[Saved {transfer['path']}]")
+
+    def _close_transfers(self):
+        for file_id in list(self.incoming):
+            self._finish_incoming(file_id, error="disconnected")
+        self.outgoing.clear()
+
+    # ------------------------------------------------------------------ ui helpers
+    def update_users(self, users):
+        """Update user list sidebar"""
+        self.users = set(users)
+        log = self.query_one("#user_log", RichLog)
+        log.clear()
+        for user in sorted(self.users):
+            log.write(f"  {user}")
+
+    def _update_user_list_cached(self, username: str, add: bool = True):
+        if add:
+            self.users.add(username)
+        else:
+            self.users.discard(username)
+        self.update_users(self.users)
+
+    def _update_room_label(self):
+        label = f"Current room: #{self.current_room}" if self.current_room else "Current room: (none)"
+        self.query_one("#room_label", Static).update(label)
+
+    def _log(self, text: str):
+        try:
+            self.query_one("#chat_log", RichLog).write(text)
+        except Exception:
+            pass
+
+    def on_unmount(self) -> None:
+        if self.writer_task:
+            self.writer_task.cancel()
+        self._close_transfers()
+        if self.socket:
+            try:
+                self.socket.close()
+            except Exception:
+                pass
+
+
+class ChatClient(App):
+    """Main chat client app"""
+
+    CSS = """
+    Container {
+        height: 100%;
+        width: 100%;
+    }
+
+    #sidebar {
+        width: 25%;
+        height: 100%;
+        border: solid green;
+    }
+
+    #chat_area {
+        width: 75%;
+        height: 100%;
+        border: solid blue;
+    }
+
+    #user_log {
+        height: 100%;
+        width: 100%;
+    }
+
+    #chat_log {
+        height: 80%;
+        width: 100%;
+    }
+
+    Input {
+        height: 10%;
+        width: 100%;
+    }
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.username = ""
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.push_screen(LoginScreen())
+
+
+def main():
+    app = ChatClient()
+    app.run()
+
+
+if __name__ == "__main__":
+    main()

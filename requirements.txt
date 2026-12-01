@@ -1,0 +1,12 @@
+# Chat System Dependencies
+
+# TUI Framework
+textual>=0.70.0
+rich>=13.7.0
+
+# Optional: Async file I/O for large file transfers
+# aiofiles>=23.0.0
+
+# Development dependencies (optional)
+# pytest>=7.0.0
+# pytest-asyncio>=0.21.0
