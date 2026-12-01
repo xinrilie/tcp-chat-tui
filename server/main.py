@@ -21,7 +21,6 @@ from shared.config import (
     MAX_CLIENTS,
     MAX_FILE_SIZE,
     SELECT_MAX_CLIENTS,
-    TCP_HOST,
     TCP_PORT,
 )
 from shared.protocol import (
