@@ -7,6 +7,7 @@ import argparse
 import asyncio
 import base64
 import logging
+import os
 import socket
 import sys
 import time
@@ -51,7 +52,7 @@ from shared.protocol import (
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger('chat_client')
 
-DOWNLOAD_DIR = Path.home() / ".chatapp" / "downloads"
+DOWNLOAD_DIR = Path(os.environ.get("CHAT_DOWNLOAD_DIR") or Path.home() / "Downloads" / "Chatapp")
 
 
 class LoginScreen(Screen):
