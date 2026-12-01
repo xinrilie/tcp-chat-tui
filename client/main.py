@@ -97,6 +97,8 @@ class ChatScreen(Screen):
                 with Vertical(id="sidebar"):
                     yield Static("Connected users:", id="user_label")
                     yield RichLog(id="user_log", wrap=False, highlight=False)
+                    yield Static("Rooms:", id="rooms_label")
+                    yield RichLog(id="room_log", wrap=False, highlight=False)
                 with Vertical(id="chat_area"):
                     yield Static(f"Current room: #{self.current_room}", id="room_label")
                     yield RichLog(id="chat_log", auto_scroll=True)
@@ -244,12 +246,15 @@ class ChatScreen(Screen):
             self._log(f"[Logged in as {self.username}]")
             if self.current_room:
                 self._queue(create_join_room(self.username, self.current_room))
+            self._request_rooms()
         elif mtype == MessageType.INFO.value:
             msg = message.payload.get("message", "")
             self._log(f"[Info: {msg}]")
             if msg.startswith("Online:"):
                 users = [u.strip() for u in msg[7:].split(",") if u.strip()]
                 self.update_users(users)
+            elif msg.startswith("Rooms:"):
+                self.update_rooms(msg[6:])
         elif mtype == MessageType.USER_JOINED.value:
             user = message.payload.get("username", "")
             self._update_user_list_cached(user, add=True)
@@ -271,12 +276,14 @@ class ChatScreen(Screen):
             self.current_room = message.room or message.payload.get("room", "")
             self._update_room_label()
             self._log(f"[Joined room #{self.current_room}]")
+            self._request_rooms()
         elif mtype == MessageType.ROOM_LEFT.value:
             room = message.room or message.payload.get("room", "")
             if self.current_room == room:
                 self.current_room = ""
             self._update_room_label()
             self._log(f"[Left room #{room}]")
+            self._request_rooms()
         elif mtype == MessageType.FILE_OFFER.value:
             self._on_file_offer(message)
         elif mtype == MessageType.FILE_ACCEPT.value:
@@ -436,8 +443,19 @@ class ChatScreen(Screen):
         for user in sorted(self.users):
             log.write(f"  {user}")
 
-    def _update_user_list_cached(self, username: str, add: bool = True):
-        if add:
+    def update_rooms(self, rooms_text: str):
+        """Update the room list sidebar from the server's INFO reply"""
+        rooms = [r.strip() for r in rooms_text.split(",") if r.strip() and r.strip() != "(none)"]
+        log = self.query_one("#room_log", RichLog)
+        log.clear()
+        for room in sorted(rooms):
+            marker = "> " if room == self.current_room else "  "
+            log.write(f"{marker}#{room}")
+
+    def _request_rooms(self):
+        self._queue(create_public_msg(self.username, "/rooms"))
+
+    def _update_user_list_cached(self, username: str, add: bool = True):        if add:
             self.users.add(username)
         else:
             self.users.discard(username)
@@ -485,8 +503,17 @@ class ChatClient(App):
         border: solid blue;
     }
 
+    #user_label, #rooms_label {
+        height: 1;
+    }
+
     #user_log {
-        height: 100%;
+        height: 1fr;
+        width: 100%;
+    }
+
+    #room_log {
+        height: 1fr;
         width: 100%;
     }
 
