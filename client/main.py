@@ -11,6 +11,7 @@ import socket
 import sys
 import time
 import uuid
+from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
@@ -264,14 +265,14 @@ class ChatScreen(Screen):
             self._update_user_list_cached(user, add=False)
             self._log(f"[User left: {user}]")
         elif mtype == MessageType.PUBLIC_MSG.value:
-            self._log(f"<{message.from_user}> {message.payload.get('text', '')}")
+            self._log(f"{self._stamp(message)}<{message.from_user}> {message.payload.get('text', '')}")
         elif mtype == MessageType.ROOM_MSG.value:
             room = message.room or self.current_room
-            self._log(f"#{room} <{message.from_user}> {message.payload.get('text', '')}")
+            self._log(f"{self._stamp(message)}#{room} <{message.from_user}> {message.payload.get('text', '')}")
         elif mtype == MessageType.ACTION_MSG.value:
-            self._log(f"* {message.from_user} {message.payload.get('action', '')}")
+            self._log(f"{self._stamp(message)}* {message.from_user} {message.payload.get('action', '')}")
         elif mtype == MessageType.PRIVATE_MSG.value:
-            self._log(f"[DM from {message.from_user}] {message.payload.get('text', '')}")
+            self._log(f"{self._stamp(message)}[DM from {message.from_user}] {message.payload.get('text', '')}")
         elif mtype == MessageType.ROOM_JOINED.value:
             self.current_room = message.room or message.payload.get("room", "")
             self._update_room_label()
@@ -311,10 +312,10 @@ class ChatScreen(Screen):
         else:
             if self.current_room:
                 self._queue(create_room_msg(self.username, self.current_room, text))
-                self._log(f"<{self.username}> {text}")
+                self._log(f"{self._now_stamp()}#{self.current_room} <{self.username}> {text}")
             else:
                 self._queue(create_public_msg(self.username, text))
-                self._log(f"<{self.username}> {text}")
+                self._log(f"{self._now_stamp()}<{self.username}> {text}")
 
         event.input.value = ""
 
@@ -471,6 +472,17 @@ class ChatScreen(Screen):
             self.query_one("#chat_log", RichLog).write(text)
         except Exception:
             pass
+
+    def _stamp(self, message) -> str:
+        """Local HH:MM from the frame timestamp (server stamps relays in UTC)."""
+        try:
+            local = datetime.fromisoformat(message.timestamp.replace("Z", "+00:00")).astimezone()
+        except (AttributeError, ValueError):
+            return ""
+        return f"[{local:%H:%M}] "
+
+    def _now_stamp(self) -> str:
+        return f"[{datetime.now():%H:%M}] "
 
     def on_unmount(self) -> None:
         if self.writer_task:
