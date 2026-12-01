@@ -2,6 +2,8 @@
 
 Chat multi-user lewat TCP dengan client berbasis terminal (Textual). Satu server menangani banyak client sekaligus memakai `select` di Windows dan `epoll` di Linux.
 
+![TUI](docs/screenshot.svg)
+
 ## Fitur
 
 - Login username, daftar user online
@@ -77,7 +79,7 @@ Setelah login, client otomatis masuk room `general`. Teks biasa dikirim ke room 
 
 - File dikirim lewat server, bukan peer-to-peer. Server tidak menyimpan file.
 - Maksimum 50 MB per file, dikirim per 8 KB.
-- Penerima menyimpan otomatis, tanpa konfirmasi.
+- Penerima mendapat dialog Save/Reject sebelum file disimpan.
 - Lokasi simpan default: `~/Downloads/Chatapp` (`C:\Users\<nama>\Downloads\Chatapp`).
 - Ganti lokasi dengan environment variable:
 
@@ -123,7 +125,7 @@ UDP, ICMP, HTTP, FTP, dan IPC tidak termasuk dalam project ini.
 ## Batasan yang diketahui
 
 - Username, nama room, dan isi pesan belum dibatasi panjangnya.
-- File offer diterima otomatis; penerima belum bisa menolak.
+- Percakapan tidak disimpan ke file; history hilang saat client ditutup.
 - Transfer yang sedang berjalan tidak dibatalkan saat reconnect.
 - `/me` tidak memeriksa keanggotaan room.
 - Timeout client 90 detik; koneksi mati baru terdeteksi saat itu.

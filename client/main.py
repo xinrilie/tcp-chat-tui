@@ -8,6 +8,7 @@ import asyncio
 import base64
 import logging
 import os
+import re
 import socket
 import sys
 import time
@@ -19,8 +20,8 @@ from typing import Optional
 from textual import work
 from textual.app import App, ComposeResult
 from textual.containers import Container, Horizontal, Vertical
-from textual.screen import Screen
-from textual.widgets import Footer, Header, Input, RichLog, Static
+from textual.screen import ModalScreen, Screen
+from textual.widgets import Button, Footer, Header, Input, RichLog, Static
 
 # Add parent directory to path for imports (same bootstrap as the server)
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -53,6 +54,7 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger('chat_client')
 
 DOWNLOAD_DIR = Path(os.environ.get("CHAT_DOWNLOAD_DIR") or Path.home() / "Downloads" / "Chatapp")
+USERNAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 
 
 class LoginScreen(Screen):
@@ -62,15 +64,43 @@ class LoginScreen(Screen):
         with Container():
             yield Static("Chat Client", id="title")
             yield Input(placeholder="Enter username", id="username_input", password=False)
+            yield Static("", id="login_error")
 
     def on_mount(self) -> None:
         self.query_one("#username_input").focus()
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         username = event.value.strip()
-        if username:
-            self.app.username = username
-            self.app.push_screen(ChatScreen())
+        if not USERNAME_RE.fullmatch(username):
+            self.query_one("#login_error", Static).update(
+                "Username: 1-32 chars, letters, digits, '_' or '-'"
+            )
+            return
+        self.app.username = username
+        self.app.push_screen(ChatScreen())
+
+
+class FileOfferScreen(ModalScreen[bool]):
+    """Ask before writing an incoming file to disk."""
+
+    def __init__(self, from_user: str, filename: str, filesize: int):
+        super().__init__()
+        self.from_user = from_user
+        self.filename = filename
+        self.filesize = filesize
+
+    def compose(self) -> ComposeResult:
+        with Container(id="offer_dialog"):
+            yield Static(
+                f"{self.from_user} wants to send {self.filename} ({self.filesize} bytes). Save it?",
+                id="offer_text",
+            )
+            with Horizontal(id="offer_buttons"):
+                yield Button("Save", variant="primary", id="accept")
+                yield Button("Reject", variant="error", id="reject")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss(event.button.id == "accept")
 
 
 class ChatScreen(Screen):
@@ -378,9 +408,22 @@ class ChatScreen(Screen):
         filename = Path(str(payload.get("filename", ""))).name
         filesize = payload.get("filesize", 0)
 
-        if not file_id or not filename or not isinstance(filesize, int) or filesize > MAX_FILE_SIZE:
+        if not file_id or not filename or not isinstance(filesize, int) or filesize < 0 or filesize > MAX_FILE_SIZE:
             self._queue(create_file_accept(self.username, message.from_user, file_id, accept=False))
             self._log("[Rejected invalid file offer]")
+            return
+
+        self.app.push_screen(
+            FileOfferScreen(message.from_user, filename, filesize),
+            lambda save: self._resolve_file_offer(
+                message.from_user, filename, filesize, file_id, save
+            ),
+        )
+
+    def _resolve_file_offer(self, from_user: str, filename: str, filesize: int, file_id: str, save: bool):
+        if not save:
+            self._queue(create_file_accept(self.username, from_user, file_id, accept=False))
+            self._log(f"[Rejected {filename} from {from_user}]")
             return
 
         DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
@@ -392,13 +435,13 @@ class ChatScreen(Screen):
         try:
             handle = open(part, "wb")
         except OSError as e:
-            self._queue(create_file_accept(self.username, message.from_user, file_id, accept=False))
+            self._queue(create_file_accept(self.username, from_user, file_id, accept=False))
             self._log(f"[Cannot save file: {e}]")
             return
 
         self.incoming[file_id] = {"file": handle, "path": dest, "part": part, "remaining": filesize}
-        self._queue(create_file_accept(self.username, message.from_user, file_id, accept=True))
-        self._log(f"[Receiving {filename} ({filesize} bytes) from {message.from_user}]")
+        self._queue(create_file_accept(self.username, from_user, file_id, accept=True))
+        self._log(f"[Receiving {filename} ({filesize} bytes) from {from_user}]")
 
     def _on_file_chunk(self, message: Message):
         file_id = message.payload.get("file_id", "")
@@ -516,6 +559,30 @@ class ChatClient(App):
         width: 25%;
         height: 100%;
         border: solid green;
+    }
+
+    FileOfferScreen {
+        align: center middle;
+    }
+
+    #offer_dialog {
+        width: 60;
+        height: auto;
+        border: solid $accent;
+        padding: 1 2;
+        background: $surface;
+    }
+
+    #offer_text {
+        height: auto;
+    }
+
+    #offer_buttons {
+        height: auto;
+    }
+
+    #login_error {
+        color: $error;
     }
 
     #chat_area {

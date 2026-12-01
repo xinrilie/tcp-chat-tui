@@ -11,6 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import logging
+import re
 import socket
 import time
 
@@ -36,6 +37,10 @@ from server.models.client import Client
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger('chat_server')
+
+USERNAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+ROOM_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+MAX_TEXT_LEN = 4096
 
 
 class ChatServer:
@@ -271,8 +276,8 @@ class ChatServer:
     # ------------------------------------------------------------------ auth
     def _handle_login(self, client: Client, message: Message):
         username = str(message.payload.get("username") or message.from_user or "").strip()
-        if not username:
-            self._send(client, create_error("Username required"))
+        if not USERNAME_RE.fullmatch(username):
+            self._send(client, create_error("Username must be 1-32 chars: letters, digits, '_' or '-'"))
             return
         if client.username:
             self._send(client, create_error("Already logged in"))
@@ -307,11 +312,22 @@ class ChatServer:
             return False
         return True
 
+    def _valid_text(self, client: Client, text) -> bool:
+        if not isinstance(text, str):
+            self._send(client, create_error("Message text must be a string"))
+            return False
+        if len(text) > MAX_TEXT_LEN:
+            self._send(client, create_error(f"Message too long (max {MAX_TEXT_LEN} characters)"))
+            return False
+        return True
+
     # ------------------------------------------------------------------ chat
     def _handle_public_message(self, client: Client, message: Message):
         if not self._require_login(client):
             return
         text = message.payload.get("text", "")
+        if not self._valid_text(client, text):
+            return
         cmd, args = parse_command(text)
         if cmd:
             self._handle_command(client, cmd, args)
@@ -336,12 +352,15 @@ class ChatServer:
         if client.username not in self.rooms.get(room, set()):
             self._send(client, create_error(f"Not a member of #{room}"))
             return
+        text = message.payload.get("text", "")
+        if not self._valid_text(client, text):
+            return
 
         msg = Message(
             type=MessageType.ROOM_MSG.value,
             from_user=client.username,
             room=room,
-            payload={"text": message.payload.get("text", "")},
+            payload={"text": text},
         )
         self._broadcast_room(client, room, msg)
 
@@ -349,9 +368,14 @@ class ChatServer:
         if not self._require_login(client):
             return
         action = message.payload.get("action", "")
+        if not self._valid_text(client, action):
+            return
         if not action:
             return
         room = message.room or client.current_room
+        if room and client.username not in self.rooms.get(room, set()):
+            self._send(client, create_error(f"Not a member of #{room}"))
+            return
         msg = Message(
             type=MessageType.ACTION_MSG.value,
             from_user=client.username,
@@ -377,6 +401,8 @@ class ChatServer:
         self._deliver_private(client, message.to_user, message.payload.get("text", ""))
 
     def _deliver_private(self, sender: Client, to_user: str, text: str):
+        if not self._valid_text(sender, text):
+            return
         recipient = self._find_client(to_user)
         if not recipient:
             self._send(sender, create_error(f"User {to_user} not found"))
@@ -407,8 +433,8 @@ class ChatServer:
 
     def _join_room(self, client: Client, room: str):
         room = (room or "").lstrip('#').strip()
-        if not room:
-            self._send(client, create_error("Room name required"))
+        if not ROOM_RE.fullmatch(room):
+            self._send(client, create_error("Room name must be 1-32 chars: letters, digits, '_' or '-'"))
             return
         self.rooms.setdefault(room, set()).add(client.username)
         client.rooms.add(room)
@@ -503,7 +529,6 @@ class ChatServer:
             self._send(client, create_error("Usage: /create #room"))
             return
         room = args[0].lstrip('#')
-        self.rooms.setdefault(room, set())
         self._join_room(client, room)
 
     def _cmd_users(self, client: Client, args: list):
