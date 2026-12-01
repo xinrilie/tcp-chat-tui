@@ -198,22 +198,23 @@ class ChatScreen(Screen):
     # ------------------------------------------------------------------ inbound
     @work(exclusive=True)
     async def check_socket(self):
-        """Poll the socket once per tick; frames are buffered across ticks"""
+        """Drain everything the socket has; one recv per tick made large files crawl"""
         if not (self.socket and self.connected):
             return
+        budget = 1 << 20  # cap per tick so the UI stays responsive
         try:
-            data = self.socket.recv(BUFFER_SIZE)
+            while budget > 0:
+                data = self.socket.recv(BUFFER_SIZE)
+                if not data:
+                    self._handle_disconnect()
+                    return
+                budget -= len(data)
+                self._feed_server_data(data)
         except BlockingIOError:
-            data = None
+            pass
         except (ConnectionResetError, OSError):
             self._handle_disconnect()
             return
-
-        if data == b'':
-            self._handle_disconnect()
-            return
-        if data:
-            self._feed_server_data(data)
         self._maybe_heartbeat()
 
     def _feed_server_data(self, data: bytes):
@@ -386,15 +387,16 @@ class ChatScreen(Screen):
         dest = DOWNLOAD_DIR / filename
         if dest.exists():
             dest = DOWNLOAD_DIR / f"{dest.stem}-{file_id}{dest.suffix}"
+        part = dest.with_name(dest.name + ".part")
 
         try:
-            handle = open(dest, "wb")
+            handle = open(part, "wb")
         except OSError as e:
             self._queue(create_file_accept(self.username, message.from_user, file_id, accept=False))
             self._log(f"[Cannot save file: {e}]")
             return
 
-        self.incoming[file_id] = {"file": handle, "path": dest, "remaining": filesize}
+        self.incoming[file_id] = {"file": handle, "path": dest, "part": part, "remaining": filesize}
         self._queue(create_file_accept(self.username, message.from_user, file_id, accept=True))
         self._log(f"[Receiving {filename} ({filesize} bytes) from {message.from_user}]")
 
@@ -425,10 +427,15 @@ class ChatScreen(Screen):
         if error:
             self._log(f"[File receive failed: {error}]")
             try:
-                transfer["path"].unlink()
+                transfer["part"].unlink()
             except OSError:
                 pass
         else:
+            try:
+                transfer["part"].replace(transfer["path"])
+            except OSError as e:
+                self._log(f"[File receive failed: {e}]")
+                return
             self._log(f"[Saved {transfer['path']}]")
 
     def _close_transfers(self):
