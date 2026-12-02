@@ -226,7 +226,7 @@ Available Commands:
   /users                   - List online users
   /rooms                   - List available rooms
   /file @user <path>       - Send file to user
-  /me <action>             - Action message (/me waves)
+  /history                 - Show recent history for current room
   /clear                   - Clear chat history
   /help                    - Show this help
   /quit                    - Disconnect and exit

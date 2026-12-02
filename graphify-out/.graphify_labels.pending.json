@@ -1,0 +1,21 @@
+{
+  "0": "ChatScreen",
+  "1": "ChatServer",
+  "2": "IOMultiplexer",
+  "3": "FileOfferScreen",
+  "4": "Urutan demo",
+  "5": "Message",
+  "6": "FrameDecoder",
+  "7": "server/main.py",
+  "8": "client/main.py",
+  "9": "multiplexer.py",
+  "10": "client.py",
+  "11": ".to_bytes",
+  "12": ".from_json",
+  "13": "client/__init__.py",
+  "14": "core/__init__.py",
+  "15": "server/__init__.py",
+  "16": "models/__init__.py",
+  "17": "shared/__init__.py",
+  "18": "tests/__init__.py"
+}

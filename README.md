@@ -10,6 +10,7 @@ Chat multi-user lewat TCP dengan client berbasis terminal (Textual). Satu server
 - Pesan publik, room, dan DM
 - File transfer antar user lewat server (maks 50 MB)
 - Timestamp lokal pada setiap pesan
+- History chat per room, ditampilkan dengan `/history`
 - Panel daftar user dan daftar room di sidebar
 - Reconnect otomatis saat koneksi putus
 - Framing 4 byte big-endian, socket non-blocking
@@ -66,7 +67,7 @@ Ketik langsung di kolom input.
 | `/leave` | Keluar dari room aktif |
 | `/create #room` | Buat room baru lalu masuk |
 | `/msg @user pesan` | Kirim DM |
-| `/me aksi` | Action message di room aktif |
+| `/history` | 20 baris terakhir room aktif |
 | `/file @user path` | Kirim file |
 
 Setelah login, client otomatis masuk room `general`. Teks biasa dikirim ke room aktif; setelah `/leave`, teks biasa dikirim ke semua client.
@@ -115,7 +116,7 @@ chat_system/
 | Materi | Topik | Implementasi |
 |---|---|---|
 | 3 | Socket TCP | `server/main.py`, `client/main.py` |
-| 4 | Operasi file | `/file`, simpan ke `Downloads/Chatapp` |
+| 4 | Operasi file | `/file`, `/history` (`open`, `write`, `read`) |
 | 5 | Class dan objek | `ChatServer`, `Client`, `FrameDecoder` |
 | 6 | Multi-client | banyak client dalam satu proses |
 | 7 | `select` / `epoll` | `server/core/multiplexer.py` |
@@ -124,9 +125,6 @@ UDP, ICMP, HTTP, FTP, dan IPC tidak termasuk dalam project ini.
 
 ## Batasan yang diketahui
 
-- Username, nama room, dan isi pesan belum dibatasi panjangnya.
-- Percakapan tidak disimpan ke file; history hilang saat client ditutup.
 - Transfer yang sedang berjalan tidak dibatalkan saat reconnect.
-- `/me` tidak memeriksa keanggotaan room.
 - Timeout client 90 detik; koneksi mati baru terdeteksi saat itu.
 - Nama room yang mengandung koma akan terpotong di panel room.

@@ -54,6 +54,7 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger('chat_client')
 
 DOWNLOAD_DIR = Path(os.environ.get("CHAT_DOWNLOAD_DIR") or Path.home() / "Downloads" / "Chatapp")
+HISTORY_DIR = Path(os.environ.get("CHAT_HISTORY_DIR") or Path.home() / ".chatapp" / "history")
 USERNAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 
 
@@ -297,14 +298,14 @@ class ChatScreen(Screen):
             self._update_user_list_cached(user, add=False)
             self._log(f"[User left: {user}]")
         elif mtype == MessageType.PUBLIC_MSG.value:
-            self._log(f"{self._stamp(message)}<{message.from_user}> {message.payload.get('text', '')}")
+            self._log_chat(f"{self._stamp(message)}<{message.from_user}> {message.payload.get('text', '')}")
         elif mtype == MessageType.ROOM_MSG.value:
             room = message.room or self.current_room
-            self._log(f"{self._stamp(message)}#{room} <{message.from_user}> {message.payload.get('text', '')}")
+            self._log_chat(f"{self._stamp(message)}#{room} <{message.from_user}> {message.payload.get('text', '')}")
         elif mtype == MessageType.ACTION_MSG.value:
-            self._log(f"{self._stamp(message)}* {message.from_user} {message.payload.get('action', '')}")
+            self._log_chat(f"{self._stamp(message)}* {message.from_user} {message.payload.get('action', '')}")
         elif mtype == MessageType.PRIVATE_MSG.value:
-            self._log(f"{self._stamp(message)}[DM from {message.from_user}] {message.payload.get('text', '')}")
+            self._log_chat(f"{self._stamp(message)}[DM from {message.from_user}] {message.payload.get('text', '')}")
         elif mtype == MessageType.ROOM_JOINED.value:
             self.current_room = message.room or message.payload.get("room", "")
             self._update_room_label()
@@ -339,15 +340,25 @@ class ChatScreen(Screen):
 
         if text.startswith('/file '):
             self._start_file_send(text)
+        elif text.startswith('/msg '):
+            self._queue(create_public_msg(self.username, text))
+            parts = text.split(maxsplit=2)
+            if len(parts) == 3:
+                to_user = parts[1].lstrip('@')
+                self._log_chat(f"{self._now_stamp()}[DM to {to_user}] {parts[2]}")
+        elif text == '/quit':
+            self._handle_disconnect()
+        elif text == '/history':
+            self._show_history()
         elif text.startswith('/'):
             self._queue(create_public_msg(self.username, text))
         else:
             if self.current_room:
                 self._queue(create_room_msg(self.username, self.current_room, text))
-                self._log(f"{self._now_stamp()}#{self.current_room} <{self.username}> {text}")
+                self._log_chat(f"{self._now_stamp()}#{self.current_room} <{self.username}> {text}")
             else:
                 self._queue(create_public_msg(self.username, text))
-                self._log(f"{self._now_stamp()}<{self.username}> {text}")
+                self._log_chat(f"{self._now_stamp()}<{self.username}> {text}")
 
         event.input.value = ""
 
@@ -523,6 +534,29 @@ class ChatScreen(Screen):
             self.query_one("#chat_log", RichLog).write(text)
         except Exception:
             pass
+
+    def _log_chat(self, text: str):
+        """Show a chat line and append it to the history file for the active room."""
+        self._log(text)
+        room = self.current_room or "public"
+        try:
+            HISTORY_DIR.mkdir(parents=True, exist_ok=True)
+            with open(HISTORY_DIR / f"{room}.txt", "a", encoding="utf-8") as handle:
+                handle.write(text + "\n")
+        except OSError:
+            pass
+
+    def _show_history(self):
+        room = self.current_room or "public"
+        try:
+            with open(HISTORY_DIR / f"{room}.txt", "r", encoding="utf-8") as handle:
+                lines = handle.readlines()[-20:]
+        except OSError:
+            self._log(f"[No history for #{room}]")
+            return
+        self._log(f"[History #{room}]")
+        for line in lines:
+            self._log(line.rstrip())
 
     def _stamp(self, message) -> str:
         """Local HH:MM from the frame timestamp (server stamps relays in UTC)."""
