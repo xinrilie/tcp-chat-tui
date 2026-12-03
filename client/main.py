@@ -465,6 +465,10 @@ class ChatScreen(Screen):
             self._finish_incoming(file_id, error="corrupt chunk")
             return
 
+        if len(chunk) > transfer["remaining"]:
+            self._finish_incoming(file_id, error="file larger than declared")
+            return
+
         transfer["file"].write(chunk)
         transfer["remaining"] -= len(chunk)
         if message.payload.get("is_last") or transfer["remaining"] <= 0:

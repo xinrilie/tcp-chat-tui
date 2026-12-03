@@ -51,6 +51,7 @@ class ChatServer:
         self.server_socket = None
         self.multiplexer = IOMultiplexer()
         self.clients = {}
+        self.clients_by_name = {}
         self.rooms = {}
         self.running = False
 
@@ -193,6 +194,8 @@ class ChatServer:
             pass
 
         if client.username:
+            if self.clients_by_name.get(client.username) is client:
+                del self.clients_by_name[client.username]
             left = Message(
                 type=MessageType.USER_LEFT.value,
                 from_user=client.username,
@@ -285,11 +288,12 @@ class ChatServer:
         if client.username:
             self._send(client, create_error("Already logged in"))
             return
-        if any(other.username == username for other in self.clients.values()):
+        if username in self.clients_by_name:
             self._send(client, create_error("Username already taken"))
             return
 
         client.username = username
+        self.clients_by_name[username] = client
         logger.info(f"User logged in: {username}")
 
         self._send(client, Message(
@@ -392,11 +396,10 @@ class ChatServer:
             payload={"text": text},
         ))
 
-    def _find_client(self, username: str):
-        for client in self.clients.values():
-            if client.username == username:
-                return client
-        return None
+    def _find_client(self, username):
+        if not isinstance(username, str):
+            return None
+        return self.clients_by_name.get(username)
 
     # ------------------------------------------------------------------ rooms
     def _handle_join_room(self, client: Client, message: Message):
