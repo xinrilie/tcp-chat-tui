@@ -2,3 +2,6 @@
 
 # TUI Framework (pulls in rich)
 textual>=0.70.0
+
+# Testing
+pytest>=8.0

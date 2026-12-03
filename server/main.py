@@ -277,7 +277,7 @@ class ChatServer:
             handler(client, message)
         except Exception as e:
             logger.error(f"Error handling {message.type}: {e}")
-            self._send(client, create_error(f"Error: {e}"))
+            self._send(client, create_error(str(e)))
 
     # ------------------------------------------------------------------ auth
     def _handle_login(self, client: Client, message: Message):
