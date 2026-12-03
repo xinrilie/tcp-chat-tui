@@ -213,13 +213,14 @@ def parse_command(text: str) -> tuple[str, list[str]]:
     if not text.startswith('/'):
         return '', []
     parts = text[1:].split()
+    if not parts:
+        return '', []
     return parts[0].lower(), parts[1:]
 
 
 COMMAND_HELP = """
 Available Commands:
   /msg @user <message>     - Send private message
-  /reply <message>         - Reply to last DM
   /join #room              - Join a room
   /leave                   - Leave current room
   /create #room            - Create a new room
@@ -227,7 +228,6 @@ Available Commands:
   /rooms                   - List available rooms
   /file @user <path>       - Send file to user
   /history                 - Show recent history for current room
-  /clear                   - Clear chat history
   /help                    - Show this help
   /quit                    - Disconnect and exit
 """

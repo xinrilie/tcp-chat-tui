@@ -251,7 +251,6 @@ class ChatServer:
             MessageType.PUBLIC_MSG.value: self._handle_public_message,
             MessageType.PRIVATE_MSG.value: self._handle_private_message,
             MessageType.ROOM_MSG.value: self._handle_room_message,
-            MessageType.ACTION_MSG.value: self._handle_action_message,
             MessageType.JOIN_ROOM.value: self._handle_join_room,
             MessageType.LEAVE_ROOM.value: self._handle_leave_room,
             MessageType.USER_LIST.value: lambda c, m: self._send_user_list(c),
@@ -364,29 +363,10 @@ class ChatServer:
         )
         self._broadcast_room(client, room, msg)
 
-    def _handle_action_message(self, client: Client, message: Message):
-        if not self._require_login(client):
-            return
-        room = message.room or client.current_room
-        if not room or client.username not in self.rooms.get(room, set()):
-            self._send(client, create_error("Join a room first with /join #room"))
-            return
-        action = message.payload.get("action", "")
-        if not self._valid_text(client, action):
-            return
-
-        msg = Message(
-            type=MessageType.ACTION_MSG.value,
-            from_user=client.username,
-            room=room,
-            payload={"action": action},
-        )
-        self._broadcast_room(client, room, msg, include_sender=True)
-
-    def _broadcast_room(self, sender: Client, room: str, message: Message, include_sender: bool = False):
+    def _broadcast_room(self, sender: Client, room: str, message: Message):
         members = self.rooms.get(room, set())
         for other in list(self.clients.values()):
-            if other.username in members and (include_sender or other is not sender):
+            if other.username in members and other is not sender:
                 self._send(other, message)
 
     def _handle_private_message(self, client: Client, message: Message):
@@ -497,7 +477,6 @@ class ChatServer:
             'create': self._cmd_create,
             'users': self._cmd_users,
             'rooms': self._cmd_rooms,
-            'me': self._cmd_me,
             'help': self._cmd_help,
         }.get(cmd)
         if handler is None:
@@ -533,16 +512,6 @@ class ChatServer:
     def _cmd_rooms(self, client: Client, args: list):
         rooms = ', '.join(sorted(self.rooms)) or '(none)'
         self._send(client, create_info(f"Rooms: {rooms}"))
-
-    def _cmd_me(self, client: Client, args: list):
-        if not args:
-            return
-        self._handle_action_message(client, Message(
-            type=MessageType.ACTION_MSG.value,
-            from_user=client.username,
-            room=client.current_room,
-            payload={"action": ' '.join(args)},
-        ))
 
     def _cmd_help(self, client: Client, args: list):
         self._send(client, create_info(COMMAND_HELP))
