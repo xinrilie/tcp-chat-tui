@@ -358,7 +358,7 @@ class ChatScreen(Screen):
                 to_user = parts[1].lstrip('@')
                 self._log_chat(f"{self._now_stamp()}[DM to {to_user}] {parts[2]}")
         elif text == '/quit':
-            self._handle_disconnect()
+            self.app.exit()
         elif text == '/history':
             self._show_history()
         elif text.startswith('/'):
