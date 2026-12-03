@@ -21,6 +21,7 @@ from shared.config import (
     CLIENT_TIMEOUT,
     MAX_CLIENTS,
     MAX_FILE_SIZE,
+    MAX_OUT_BUFFER,
     SELECT_MAX_CLIENTS,
     TCP_PORT,
 )
@@ -216,6 +217,9 @@ class ChatServer:
             return
         data = message.to_bytes() if isinstance(message, Message) else bytes(message)
         client.out_buffer.extend(data)
+        if len(client.out_buffer) > MAX_OUT_BUFFER:
+            self._disconnect_client(client)
+            return
         self._flush_send(client)
 
     def _flush_send(self, client: Client):

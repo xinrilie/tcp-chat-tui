@@ -11,6 +11,7 @@ TCP_PORT = 8888
 MAX_CLIENTS = 1000
 BUFFER_SIZE = 4096
 MAX_MESSAGE_SIZE = 1024 * 1024  # hard cap for a single framed message (bytes)
+MAX_OUT_BUFFER = 64 * 1024  # server drops a client whose send buffer grows past this
 HEARTBEAT_INTERVAL = 30  # seconds
 CLIENT_TIMEOUT = 90  # seconds
 USE_EPOLL = hasattr(__import__('select'), 'epoll')  # Linux: True, Windows: False
