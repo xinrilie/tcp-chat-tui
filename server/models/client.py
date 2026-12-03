@@ -10,7 +10,7 @@ from typing import Set, Tuple
 from shared.protocol import FrameDecoder
 
 
-@dataclass
+@dataclass(eq=False)  # identity semantics; Clients are used as dict keys (throttle map)
 class Client:
     """Everything the server tracks for one connected socket."""
 

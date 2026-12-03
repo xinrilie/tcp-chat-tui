@@ -27,6 +27,7 @@ class IOMultiplexer:
         self._selector = select.epoll() if self.use_epoll else None
         self._read_fds: Dict[int, socket.socket] = {}
         self._write_fds: Dict[int, socket.socket] = {}
+        self._read_paused: set = set()
         self._callbacks: Dict[int, Dict[str, Callable]] = {}
 
         logger.info("Using epoll (Linux)" if self.use_epoll else "Using select (cross-platform)")
@@ -34,8 +35,10 @@ class IOMultiplexer:
     def _update_interest(self, fd: int):
         if not self.use_epoll:
             return
-        events = select.EPOLLIN | select.EPOLLERR | select.EPOLLHUP
+        events = select.EPOLLERR | select.EPOLLHUP
         events |= getattr(select, 'EPOLLRDHUP', 0)
+        if fd not in self._read_paused:
+            events |= select.EPOLLIN
         if fd in self._write_fds:
             events |= select.EPOLLOUT
         try:
@@ -72,6 +75,7 @@ class IOMultiplexer:
             return
         self._read_fds.pop(fd, None)
         self._write_fds.pop(fd, None)
+        self._read_paused.discard(fd)
         self._callbacks.pop(fd, None)
 
         if self.use_epoll:
@@ -92,6 +96,18 @@ class IOMultiplexer:
             self._write_fds.pop(fd, None)
         self._update_interest(fd)
 
+    def set_read(self, sock: socket.socket, interested: bool):
+        """Pause or resume read-readiness for a socket (backpressure on a slow peer)"""
+        try:
+            fd = sock.fileno()
+        except Exception:
+            return
+        if interested:
+            self._read_paused.discard(fd)
+        else:
+            self._read_paused.add(fd)
+        self._update_interest(fd)
+
     def poll(self, timeout: float = 1.0) -> List[tuple]:
         """Poll for events. Returns list of (fd, event_type)"""
         events: List[tuple] = []
@@ -108,11 +124,11 @@ class IOMultiplexer:
             except (OSError, ValueError) as e:
                 logger.debug(f"Epoll error: {e}")
         else:
-            read_list = list(self._read_fds)
+            read_list = [fd for fd in self._read_fds if fd not in self._read_paused]
             write_list = list(self._write_fds)
             try:
                 readable, writable, exceptional = select.select(
-                    read_list, write_list, read_list, timeout
+                    read_list, write_list, list(self._read_fds), timeout
                 )
                 for fd in readable:
                     events.append((fd, 'read'))
@@ -158,6 +174,7 @@ class IOMultiplexer:
         self._selector = None
         self._read_fds.clear()
         self._write_fds.clear()
+        self._read_paused.clear()
         self._callbacks.clear()
 
     @property

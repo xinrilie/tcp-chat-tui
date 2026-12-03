@@ -22,6 +22,8 @@ from shared.config import (
     MAX_CLIENTS,
     MAX_FILE_SIZE,
     MAX_OUT_BUFFER,
+    OUT_PAUSE_BUFFER,
+    OUT_RESUME_BUFFER,
     SELECT_MAX_CLIENTS,
     TCP_PORT,
 )
@@ -53,6 +55,7 @@ class ChatServer:
         self.clients = {}
         self.clients_by_name = {}
         self.rooms = {}
+        self.paused = {}  # sender Client -> recipient whose backlog paused it
         self.running = False
 
     # ------------------------------------------------------------------ lifecycle
@@ -164,6 +167,8 @@ class ChatServer:
             return
         client.disconnected = True
         logger.info(f"Disconnecting {client.username or 'unknown'}")
+        self.paused.pop(client, None)
+        self._resume_for(client)
 
         for room in list(client.rooms):
             members = self.rooms.get(room)
@@ -209,6 +214,8 @@ class ChatServer:
         """Drop clients that have not sent anything within CLIENT_TIMEOUT"""
         now = time.monotonic()
         for client in list(self.clients.values()):
+            if client in self.paused:
+                continue  # throttled, not idle: reads are paused on purpose
             if now - client.last_seen > CLIENT_TIMEOUT:
                 logger.info(f"Timing out {client.username or client.address}")
                 self._disconnect_client(client)
@@ -243,6 +250,24 @@ class ChatServer:
             self._disconnect_client(client)
         else:
             self.multiplexer.set_write(client.socket, False)
+        if self.paused and len(client.out_buffer) <= OUT_RESUME_BUFFER:
+            self._resume_for(client)
+
+    def _throttle(self, sender: Client, recipient: Client):
+        """Pause reading a sender once its recipient's buffer is backed up"""
+        if sender is recipient or sender.disconnected:
+            return
+        if len(recipient.out_buffer) > OUT_PAUSE_BUFFER and sender not in self.paused:
+            self.paused[sender] = recipient
+            self.multiplexer.set_read(sender.socket, False)
+            logger.debug(f"Throttling {sender.username or sender.address} for {recipient.username}")
+
+    def _resume_for(self, recipient: Client):
+        for sender, target in list(self.paused.items()):
+            if target is recipient:
+                del self.paused[sender]
+                if not sender.disconnected:
+                    self.multiplexer.set_read(sender.socket, True)
 
     # ------------------------------------------------------------------ dispatch
     def _process_message(self, client: Client, payload: bytes):
@@ -395,6 +420,7 @@ class ChatServer:
             to_user=to_user,
             payload={"text": text},
         ))
+        self._throttle(sender, recipient)
 
     def _find_client(self, username):
         if not isinstance(username, str):
@@ -474,6 +500,7 @@ class ChatServer:
             to_user=message.to_user,
             payload=message.payload,
         ))
+        self._throttle(client, recipient)
 
     # ------------------------------------------------------------------ commands
     def _handle_command(self, client: Client, cmd: str, args: list):
