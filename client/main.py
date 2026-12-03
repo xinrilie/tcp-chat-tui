@@ -29,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from shared.config import (
     BUFFER_SIZE,
     FILE_CHUNK_SIZE,
+    FILE_OFFER_TIMEOUT,
     HEARTBEAT_INTERVAL,
     MAX_FILE_SIZE,
     RECONNECT_ATTEMPTS,
@@ -122,6 +123,8 @@ class ChatScreen(Screen):
         self.reconnecting = False
         self.outgoing = {}
         self.incoming = {}
+        self._history_handle = None
+        self._history_room = ""
 
     def compose(self) -> ComposeResult:
         with Container():
@@ -144,6 +147,7 @@ class ChatScreen(Screen):
         if not self.connect_to_server():
             self._schedule_reconnect()
         self.set_interval(0.1, self.check_socket)
+        self.set_interval(FILE_OFFER_TIMEOUT / 2, self._sweep_offers)
         self.query_one("Input").focus()
 
     # ------------------------------------------------------------------ connection
@@ -331,7 +335,11 @@ class ChatScreen(Screen):
         elif mtype == MessageType.FILE_CHUNK.value:
             self._on_file_chunk(message)
         elif mtype == MessageType.FILE_END.value:
-            self._finish_incoming(message.payload.get("file_id", ""))
+            file_id = message.payload.get("file_id", "")
+            if message.payload.get("ok", True):
+                self._finish_incoming(file_id)
+            else:
+                self._finish_incoming(file_id, error="sender aborted")
         elif mtype == MessageType.ERROR.value:
             self._log(f"[Error: {message.payload.get('message', '')}]")
 
@@ -384,7 +392,7 @@ class ChatScreen(Screen):
             return
 
         file_id = uuid.uuid4().hex[:8]
-        self.outgoing[file_id] = {"path": path, "to": to_user, "size": size}
+        self.outgoing[file_id] = {"path": path, "to": to_user, "size": size, "at": time.monotonic()}
         self._queue(create_file_offer(self.username, to_user, path.name, size, file_id))
         self._log(f"[Offering {path.name} ({size} bytes) to {to_user}]")
 
@@ -399,6 +407,7 @@ class ChatScreen(Screen):
     async def _send_file(self, transfer, file_id: str, to_user: str):
         sent = 0
         index = 0
+        error = None
         try:
             with open(transfer["path"], "rb") as handle:
                 while sent < transfer["size"]:
@@ -413,9 +422,20 @@ class ChatScreen(Screen):
                         ).to_bytes()
                     )
                     index += 1
-            self._log(f"[Sent {transfer['path'].name} to {to_user}]")
+            if sent < transfer["size"]:
+                error = "file changed during transfer"
         except Exception as e:
-            self._log(f"[File send failed: {e}]")
+            error = str(e)
+        if error:
+            self._queue(Message(
+                type=MessageType.FILE_END.value,
+                from_user=self.username,
+                to_user=to_user,
+                payload={"file_id": file_id, "ok": False},
+            ))
+            self._log(f"[File send failed: {error}]")
+        else:
+            self._log(f"[Sent {transfer['path'].name} to {to_user}]")
 
     def _on_file_offer(self, message: Message):
         payload = message.payload
@@ -505,6 +525,12 @@ class ChatScreen(Screen):
             self._finish_incoming(file_id, error="disconnected")
         self.outgoing.clear()
 
+    def _sweep_offers(self):
+        cutoff = time.monotonic() - FILE_OFFER_TIMEOUT
+        for file_id in list(self.outgoing):
+            if self.outgoing[file_id].get("at", time.monotonic()) < cutoff:
+                self.outgoing.pop(file_id, None)
+
     # ------------------------------------------------------------------ ui helpers
     def update_users(self, users):
         """Update user list sidebar"""
@@ -547,12 +573,28 @@ class ChatScreen(Screen):
         """Show a chat line and append it to the history file for the active room."""
         self._log(text)
         room = self.current_room or "public"
+        if not self._history_handle or self._history_room != room:
+            self._close_history()
+            try:
+                HISTORY_DIR.mkdir(parents=True, exist_ok=True)
+                self._history_handle = open(HISTORY_DIR / f"{room}.txt", "a", encoding="utf-8")
+                self._history_room = room
+            except OSError:
+                return
         try:
-            HISTORY_DIR.mkdir(parents=True, exist_ok=True)
-            with open(HISTORY_DIR / f"{room}.txt", "a", encoding="utf-8") as handle:
-                handle.write(text + "\n")
+            self._history_handle.write(text + "\n")
+            self._history_handle.flush()
         except OSError:
-            pass
+            self._close_history()
+
+    def _close_history(self):
+        if self._history_handle:
+            try:
+                self._history_handle.close()
+            except OSError:
+                pass
+        self._history_handle = None
+        self._history_room = ""
 
     def _show_history(self):
         room = self.current_room or "public"
@@ -581,6 +623,7 @@ class ChatScreen(Screen):
         if self.writer_task:
             self.writer_task.cancel()
         self._close_transfers()
+        self._close_history()
         if self.socket:
             try:
                 self.socket.close()

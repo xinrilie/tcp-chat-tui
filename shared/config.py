@@ -24,3 +24,4 @@ FILE_CHUNK_SIZE = 8192  # 8 KB per chunk
 # Client Configuration
 RECONNECT_ATTEMPTS = 3
 RECONNECT_DELAY = 5  # seconds
+FILE_OFFER_TIMEOUT = 120  # seconds before an unanswered file offer is dropped
