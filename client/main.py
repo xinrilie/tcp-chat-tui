@@ -323,8 +323,11 @@ class ChatScreen(Screen):
         elif mtype == MessageType.FILE_ACCEPT.value:
             self._on_file_accept(message)
         elif mtype == MessageType.FILE_REJECT.value:
-            self.outgoing.pop(message.payload.get("file_id"), None)
-            self._log(f"[{message.from_user} rejected the file]")
+            file_id = message.payload.get("file_id", "")
+            transfer = self.outgoing.get(file_id)
+            if transfer and message.from_user == transfer["to"]:
+                self.outgoing.pop(file_id)
+                self._log(f"[{message.from_user} rejected the file]")
         elif mtype == MessageType.FILE_CHUNK.value:
             self._on_file_chunk(message)
         elif mtype == MessageType.FILE_END.value:
@@ -387,9 +390,10 @@ class ChatScreen(Screen):
 
     def _on_file_accept(self, message: Message):
         file_id = message.payload.get("file_id", "")
-        transfer = self.outgoing.pop(file_id, None)
-        if not transfer:
+        transfer = self.outgoing.get(file_id)
+        if not transfer or message.from_user != transfer["to"]:
             return
+        del self.outgoing[file_id]
         asyncio.create_task(self._send_file(transfer, file_id, message.from_user))
 
     async def _send_file(self, transfer, file_id: str, to_user: str):
