@@ -77,7 +77,7 @@ Tunjuk panel `Rooms:` di kiri, room aktif ditandai `>`.
 
 Sebutkan: join room baru otomatis keluar dari room lama, jadi hanya ada satu room aktif.
 
-### 5. DM dan action
+### 5. DM
 
 Di alice:
 
@@ -85,7 +85,7 @@ Di alice:
 /msg @bob ini pesan pribadi
 ```
 
-Jelaskan: DM hanya sampai ke bob, action disiarkan ke room aktif. Keduanya juga muncul di layar pengirim dengan jam.
+Jelaskan: DM hanya sampai ke bob dan muncul di layar pengirim dengan jam. Pesan biasa tanpa `/msg` dikirim ke room aktif.
 
 ### 5b. History (opsional, 20 detik)
 
@@ -138,6 +138,14 @@ Tunjukkan file tersimpan:
 Get-FileHash C:\Users\HP\Downloads\Chatapp\demo.txt
 ```
 
+Opsional — penerima keluar di tengah transfer: buka file besar (mis. 40 MB), bob klik Save, lalu bob `/quit` saat `[Receiving ...]` masih jalan. Alice cuma dapat satu baris:
+
+```
+[File send aborted: bob is gone]
+```
+
+Server otomatis balas `FILE_END ok=false` ke pengirim, jadi tidak ada banjir error.
+
 ### 8. Kode inti (30 detik)
 
 Buka dua bagian:
@@ -152,6 +160,9 @@ Buka dua bagian:
 | Kenapa `select`, bukan thread? | Satu proses, tanpa thread per client, lebih hemat memori. Materi 7. |
 | Kenapa 4 byte di depan pesan? | TCP adalah byte stream; 4 byte menyatakan panjang JSON berikutnya. |
 | Kenapa non-blocking? | Client lambat tidak boleh memblokir client lain. Sisa data masuk `out_buffer`. |
+| Kalau penerima lambat, apa yang terjadi? | Backpressure, bukan putus. Kalau `out_buffer` penerima lewat 256 KB, server berhenti **membaca** pengirim (TCP alami memperlambat). Begitu turun di bawah 64 KB, baca dilanjut. Hard cap 4 MB tetap ada sebagai jaring pengaman terakhir. |
+| Kenapa client lambat tidak langsung diputus? | Dulu diputus (bug: file 47 MB gagal di tengah). Sekarang pengirim yang dihentikan, bukan penerima. |
+| Kalau penerima quit di tengah transfer? | Server balas `FILE_END ok=false` ke pengirim, loop kirim berhenti, satu baris `[File send aborted: ...]`. Bukan ribuan error. |
 | Kenapa base64 untuk file? | JSON hanya teks; base64 mengubah byte menjadi ASCII. |
 | Berapa batas client? | `select` dibatasi FD_SETSIZE (512). Kode memakai `min(MAX_CLIENTS, SELECT_MAX_CLIENTS)`. Di Linux `epoll` tidak kena batas itu. |
 | Apa yang terjadi kalau client putus? | `_disconnect_client` melepas socket, menghapus dari room, dan mengirim `USER_LEFT`. Iterasi memakai salinan list supaya aman. |
@@ -171,6 +182,8 @@ Buka dua bagian:
 | Client tidak bisa connect dari komputer lain | firewall | izinkan Python di jaringan privat, atau buka port 8888 |
 | Dialog file tidak muncul | file lebih dari 50 MB atau offer invalid | pakai file kecil |
 | `Address already in use` | server lama masih hidup | tutup terminal server lama |
+| `[File send aborted: X is gone]` | penerima keluar di tengah transfer | normal — tawarkan ulang file |
+| Banjir `Error: User not found` | — | tidak seharusnya terjadi; kalau muncul, catat sebagai bug |
 
 ## Setelah demo
 

@@ -9,6 +9,7 @@ Chat multi-user lewat TCP dengan client berbasis terminal (Textual). Satu server
 - Login username, daftar user online
 - Pesan publik, room, dan DM
 - File transfer antar user lewat server (maks 50 MB)
+- Backpressure: penerima lambat memperlambat pengirim, bukan memutus koneksi
 - Timestamp lokal pada setiap pesan
 - History chat per room, ditampilkan dengan `/history`
 - Panel daftar user dan daftar room di sidebar
@@ -69,6 +70,7 @@ Ketik langsung di kolom input.
 | `/msg @user pesan` | Kirim DM |
 | `/history` | 20 baris terakhir room aktif |
 | `/file @user path` | Kirim file |
+| `/quit` | Keluar dari aplikasi |
 
 Setelah login, client otomatis masuk room `general`. Teks biasa dikirim ke room aktif; setelah `/leave`, teks biasa dikirim ke semua client.
 
@@ -81,6 +83,7 @@ Setelah login, client otomatis masuk room `general`. Teks biasa dikirim ke room 
 - File dikirim lewat server, bukan peer-to-peer. Server tidak menyimpan file.
 - Maksimum 50 MB per file, dikirim per 8 KB.
 - Penerima mendapat dialog Save/Reject sebelum file disimpan.
+- Penerima keluar di tengah transfer: server kirim `FILE_END ok=false`, pengirim berhenti dengan satu baris `[File send aborted: ...]`.
 - Lokasi simpan default: `~/Downloads/Chatapp` (`C:\Users\<nama>\Downloads\Chatapp`).
 - Ganti lokasi dengan environment variable:
 
@@ -94,6 +97,25 @@ setx CHAT_DOWNLOAD_DIR "D:\ChatApp\Downloads"
 ```
 
 File ditulis sebagai `.part` dan baru diganti ke nama asli setelah transfer selesai. Tunggu pesan `[Saved ...]` sebelum membuka file.
+
+## Backpressure
+
+Server tidak memutus client yang lambat; ia memperlambat pengirimnya:
+
+- `out_buffer` penerima lewat `OUT_PAUSE_BUFFER` (256 KB) → server berhenti **membaca** socket pengirim (TCP menahan laju alami). Pengirim tidak diputus.
+- Turun di bawah `OUT_RESUME_BUFFER` (64 KB) → baca dilanjut.
+- `MAX_OUT_BUFFER` (4 MB) tetap dipakai sebagai jaring pengaman terakhir — harus lebih besar dari `MAX_MESSAGE_SIZE` (1 MB).
+
+Konstanta di `shared/config.py`. Implementasi: `server/main.py` (`_throttle` / `_resume_for`) dan `server/core/multiplexer.py` (`set_read`).
+
+## Test
+
+```bash
+pip install -r requirements.txt
+python -m pytest tests/ -q
+```
+
+25 test: framing/protocol, relay & room, file offer/accept/reject, backpressure, abort saat penerima hilang.
 
 ## Struktur
 
@@ -125,6 +147,8 @@ UDP, ICMP, HTTP, FTP, dan IPC tidak termasuk dalam project ini.
 
 ## Batasan yang diketahui
 
-- Transfer yang sedang berjalan tidak dibatalkan saat reconnect.
-- Timeout client 90 detik; koneksi mati baru terdeteksi saat itu.
+- Transfer yang sedang berjalan tidak dibatalkan saat reconnect pengirim sendiri (koneksi putus di tengah kirim → file tidak tersimpan penerima).
+- Timeout client 90 detik; koneksi mati baru terdeteksi saat itu. Penerima yang benar-benar mati terdeteksi lewat hard cap buffer, bukan timeout.
 - Nama room yang mengandung koma akan terpotong di panel room.
+- Transfer > 4 MB ke penerima yang sudah mati tetap memutus penerima (hard cap, by design).
+- Belum ada checksum otomatis; verifikasi manual dengan `Get-FileHash`.

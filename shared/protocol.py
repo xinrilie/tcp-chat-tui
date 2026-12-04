@@ -25,7 +25,6 @@ class MessageType(Enum):
     PUBLIC_MSG = "public_msg"
     PRIVATE_MSG = "private_msg"
     ROOM_MSG = "room_msg"
-    ACTION_MSG = "action_msg"
     
     # Room Management
     JOIN_ROOM = "join_room"
@@ -154,9 +153,6 @@ def create_private_msg(from_user: str, to_user: str, text: str) -> Message:
 def create_room_msg(from_user: str, room: str, text: str) -> Message:
     return Message(type=MessageType.ROOM_MSG.value, from_user=from_user, room=room, payload={"text": text})
 
-
-def create_action_msg(from_user: str, room: str, action: str) -> Message:
-    return Message(type=MessageType.ACTION_MSG.value, from_user=from_user, room=room, payload={"action": action})
 
 
 def create_join_room(username: str, room: str) -> Message:

@@ -492,7 +492,17 @@ class ChatServer:
     def _relay_to(self, client: Client, message: Message):
         recipient = self._find_client(message.to_user)
         if not recipient:
-            self._send(client, create_error(f"User {message.to_user} not found"))
+            if message.type == MessageType.FILE_CHUNK.value:
+                # recipient vanished mid-transfer: tell the sender to stop
+                # instead of erroring once per remaining chunk
+                self._send(client, Message(
+                    type=MessageType.FILE_END.value,
+                    from_user=message.to_user,
+                    to_user=client.username,
+                    payload={"file_id": message.payload.get("file_id", ""), "ok": False},
+                ))
+            elif message.type != MessageType.FILE_END.value:
+                self._send(client, create_error(f"User {message.to_user} not found"))
             return
         self._send(recipient, Message(
             type=message.type,

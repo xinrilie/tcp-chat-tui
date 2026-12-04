@@ -35,6 +35,7 @@ def test_sender_aborts_when_file_shrinks(tmp_path):
     path = tmp_path / "big.bin"
     path.write_bytes(b"1234")
     transfer = {"path": path, "to": "bob", "size": 100}
+    screen.outgoing["id1"] = transfer
 
     async def run():
         await screen._send_file(transfer, "id1", "bob")

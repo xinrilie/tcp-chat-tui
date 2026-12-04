@@ -306,8 +306,6 @@ class ChatScreen(Screen):
         elif mtype == MessageType.ROOM_MSG.value:
             room = message.room or self.current_room
             self._log_chat(f"{self._stamp(message)}#{room} <{message.from_user}> {message.payload.get('text', '')}")
-        elif mtype == MessageType.ACTION_MSG.value:
-            self._log_chat(f"{self._stamp(message)}* {message.from_user} {message.payload.get('action', '')}")
         elif mtype == MessageType.PRIVATE_MSG.value:
             self._log_chat(f"{self._stamp(message)}[DM from {message.from_user}] {message.payload.get('text', '')}")
         elif mtype == MessageType.ROOM_JOINED.value:
@@ -336,7 +334,11 @@ class ChatScreen(Screen):
             self._on_file_chunk(message)
         elif mtype == MessageType.FILE_END.value:
             file_id = message.payload.get("file_id", "")
-            if message.payload.get("ok", True):
+            if file_id in self.outgoing:
+                # our send was stopped (recipient left / server abort)
+                self.outgoing.pop(file_id, None)
+                self._log(f"[File send aborted: {message.from_user} is gone]")
+            elif message.payload.get("ok", True):
                 self._finish_incoming(file_id)
             else:
                 self._finish_incoming(file_id, error="sender aborted")
@@ -401,16 +403,20 @@ class ChatScreen(Screen):
         transfer = self.outgoing.get(file_id)
         if not transfer or message.from_user != transfer["to"]:
             return
-        del self.outgoing[file_id]
+        transfer["sending"] = True
         asyncio.create_task(self._send_file(transfer, file_id, message.from_user))
 
     async def _send_file(self, transfer, file_id: str, to_user: str):
         sent = 0
         index = 0
         error = None
+        aborted = False
         try:
             with open(transfer["path"], "rb") as handle:
                 while sent < transfer["size"]:
+                    if file_id not in self.outgoing:
+                        aborted = True  # server signalled recipient is gone
+                        break
                     chunk = handle.read(FILE_CHUNK_SIZE)
                     if not chunk:
                         break
@@ -422,10 +428,13 @@ class ChatScreen(Screen):
                         ).to_bytes()
                     )
                     index += 1
-            if sent < transfer["size"]:
+            if not aborted and sent < transfer["size"]:
                 error = "file changed during transfer"
         except Exception as e:
             error = str(e)
+        self.outgoing.pop(file_id, None)
+        if aborted:
+            return
         if error:
             self._queue(Message(
                 type=MessageType.FILE_END.value,
@@ -528,7 +537,10 @@ class ChatScreen(Screen):
     def _sweep_offers(self):
         cutoff = time.monotonic() - FILE_OFFER_TIMEOUT
         for file_id in list(self.outgoing):
-            if self.outgoing[file_id].get("at", time.monotonic()) < cutoff:
+            info = self.outgoing[file_id]
+            if info.get("sending"):
+                continue  # active send, not a pending offer
+            if info.get("at", time.monotonic()) < cutoff:
                 self.outgoing.pop(file_id, None)
 
     # ------------------------------------------------------------------ ui helpers
