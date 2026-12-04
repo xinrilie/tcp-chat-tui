@@ -284,7 +284,8 @@ class ChatScreen(Screen):
             self._log(f"[Logged in as {self.username}]")
             if self.current_room:
                 self._queue(create_join_room(self.username, self.current_room))
-            self._request_rooms()
+            else:
+                self._request_rooms()
         elif mtype == MessageType.INFO.value:
             msg = message.payload.get("message", "")
             self._log(f"[Info: {msg}]")
@@ -319,7 +320,6 @@ class ChatScreen(Screen):
                 self.current_room = ""
             self._update_room_label()
             self._log(f"[Left room #{room}]")
-            self._request_rooms()
         elif mtype == MessageType.FILE_OFFER.value:
             self._on_file_offer(message)
         elif mtype == MessageType.FILE_ACCEPT.value:
