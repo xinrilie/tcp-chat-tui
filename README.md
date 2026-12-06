@@ -2,7 +2,7 @@
 
 Chat multi-user lewat TCP dengan client berbasis terminal (Textual). Satu server menangani banyak client sekaligus memakai `select` di Windows dan `epoll` di Linux.
 
-![TUI](docs/screenshot.svg)
+![TUI](docs/screenshot-ariel-bowo.svg)
 
 Contoh percakapan:
 
