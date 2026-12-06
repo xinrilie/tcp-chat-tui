@@ -4,6 +4,11 @@ Chat multi-user lewat TCP dengan client berbasis terminal (Textual). Satu server
 
 ![TUI](docs/screenshot.svg)
 
+Contoh percakapan:
+
+- Ariel: `Hai Bowo`
+- Bowo: `Heiii antek antek asing`
+
 ## Fitur
 
 - Login username, daftar user online
@@ -77,7 +82,7 @@ Setelah login, client otomatis masuk room `general`. Teks biasa dikirim ke room 
 ## File transfer
 
 ```bash
-/file @bob D:\laporan.pdf
+/file @Bowo D:\laporan.pdf
 ```
 
 - File dikirim lewat server, bukan peer-to-peer. Server tidak menyimpan file.

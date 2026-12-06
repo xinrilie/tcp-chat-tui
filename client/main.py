@@ -444,6 +444,13 @@ class ChatScreen(Screen):
             ))
             self._log(f"[File send failed: {error}]")
         else:
+            if transfer["size"] == 0:
+                self._queue(Message(
+                    type=MessageType.FILE_END.value,
+                    from_user=self.username,
+                    to_user=to_user,
+                    payload={"file_id": file_id, "ok": True},
+                ))
             self._log(f"[Sent {transfer['path'].name} to {to_user}]")
 
     def _on_file_offer(self, message: Message):
@@ -504,8 +511,10 @@ class ChatScreen(Screen):
 
         transfer["file"].write(chunk)
         transfer["remaining"] -= len(chunk)
-        if message.payload.get("is_last") or transfer["remaining"] <= 0:
+        if transfer["remaining"] == 0:
             self._finish_incoming(file_id)
+        elif message.payload.get("is_last"):
+            self._finish_incoming(file_id, error="file smaller than declared")
 
     def _finish_incoming(self, file_id: str, error: Optional[str] = None):
         transfer = self.incoming.pop(file_id, None)
